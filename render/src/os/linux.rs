@@ -349,8 +349,13 @@ fn video_codec(hevc: bool) -> Result<&'static str, String> {
         let out = Command::new("ffmpeg")
             .args(["-hide_banner", "-encoders"])
             .output();
-        out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default()
+
+        match out {
+            Ok(output) if output.status.success() => {
+                String::from_utf8_lossy(&output.stdout).into_owned()
+            }
+            _ => String::new(),
+        }
     });
     if list.is_empty() {
         return Err("ffmpeg was not found: install the ffmpeg package".into());
