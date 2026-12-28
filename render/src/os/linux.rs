@@ -579,3 +579,27 @@ impl Encoder {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_surround_and_high_rate_sound() {
+        let dir = std::env::temp_dir().join(format!("am-pcm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (channels, rate) in [(2, 44_100), (6, 48_000), (2, 96_000)] {
+            let file = dir.join("s.wav");
+            let ok = ffmpeg()
+                .args(["-y", "-f", "lavfi", "-i", &format!("sine=d=1:r={rate}")])
+                .args(["-ac", &channels.to_string()])
+                .arg(input(&file))
+                .status()
+                .unwrap();
+            assert!(ok.success());
+            let p = pcm(&file).unwrap();
+            assert_eq!((p.channels, p.rate), (channels, rate));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
