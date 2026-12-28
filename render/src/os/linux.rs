@@ -1,5 +1,5 @@
-//! Linux's decoders and encoders, through the `ffmpeg` and `ffprobe` programs: no crate or
-//! FFmpeg headers are needed to build. A copy beside the app is preferred over the one on PATH.
+//! Linux's decoders and encoders, through the `ffmpeg` and `ffprobe` programs.
+//! Both executables must be available through PATH; no FFmpeg headers are needed to build.
 
 use crate::audio::{Pcm, RATE};
 use crate::export::Settings;
