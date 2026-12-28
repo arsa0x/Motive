@@ -30,19 +30,20 @@ fn input(file: &Path) -> std::ffi::OsString {
 }
 
 fn ffmpeg() -> Command {
-    let mut c = Command::new(tool("ffmpeg"));
+    let mut c = Command::new("ffmpeg");
     c.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
     c
 }
 
 fn ffprobe(file: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new(tool("ffprobe"))
+    let out = Command::new("ffprobe")
         .args(["-v", "error"])
         .args(args)
         .arg(input(file))
         .stderr(Stdio::null())
         .output()
         .ok()?;
+
     out.status.success().then_some(out.stdout)
 }
 
@@ -320,7 +321,7 @@ pub fn pcm(file: &Path) -> Option<Pcm> {
 fn video_codec(hevc: bool) -> Result<&'static str, String> {
     static LIST: OnceLock<String> = OnceLock::new();
     let list = LIST.get_or_init(|| {
-        let out = Command::new(tool("ffmpeg"))
+        let out = Command::new("ffmpeg")
             .args(["-hide_banner", "-encoders"])
             .output();
         out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
