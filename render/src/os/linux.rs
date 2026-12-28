@@ -262,26 +262,59 @@ impl Stream {
 /// The rate, channel count and samples of a 16-bit WAV stream. Its chunk sizes are not filled
 /// in when written to a pipe, so `data` runs to the end.
 fn wav_samples(b: &[u8]) -> Option<(u32, usize, Vec<i16>)> {
-    let int = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
-    let (mut at, mut format) = (12, None);
+    if b.get(0..4)? != b"RIFF" || b.get(8..12)? != b"WAVE" {
+        return None;
+    }
+
+    let u16_at = |at: usize| Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?));
+
+    let u32_at = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
+
+    let mut at = 12;
+    let mut format = None;
+
     loop {
         let name = b.get(at..at + 4)?;
-        let size = int(at + 4)? as usize;
-        if name == b"data" {
+        let size = u32_at(at + 4)? as usize;
+        let data_start = at.checked_add(8)?;
+
+        if name == b"fmt " {
+            if size < 16 {
+                return None;
+            }
+
+            let encoding = u16_at(data_start)?;
+            let channels = u16_at(data_start + 2)? as usize;
+            let rate = u32_at(data_start + 4)?;
+            let bits = u16_at(data_start + 14)?;
+
+            // PCM integer, 16-bit samples only.
+            if encoding != 1 || bits != 16 || channels == 0 || rate == 0 {
+                return None;
+            }
+
+            format = Some((rate, channels));
+        } else if name == b"data" {
             let (rate, channels) = format?;
-            let samples = b[at + 8..]
+
+            // FFmpeg may leave the data chunk size unspecified when writing to a pipe.
+            let data = b.get(data_start..)?;
+            if data.len() % 2 != 0 {
+                return None;
+            }
+
+            let samples = data
                 .chunks_exact(2)
                 .map(|s| i16::from_le_bytes([s[0], s[1]]))
                 .collect();
+
             return Some((rate, channels, samples));
         }
-        if name == b"fmt " {
-            format = Some((
-                int(at + 12)?,
-                u16::from_le_bytes(b.get(at + 10..at + 12)?.try_into().ok()?) as usize,
-            ));
+
+        at = data_start.checked_add(size)?;
+        if size % 2 != 0 {
+            at = at.checked_add(1)?;
         }
-        at = at.checked_add(8 + size + size % 2)?;
     }
 }
 
