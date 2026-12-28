@@ -295,6 +295,8 @@ fn wav_samples(b: &[u8]) -> Option<(u32, usize, Vec<i16>)> {
 
             // PCM integer, 16-bit samples only.
             if !pcm || bits != 16 || channels == 0 || rate == 0 {
+                return None;
+            }
 
             format = Some((rate, channels));
         } else if name == b"data" {
