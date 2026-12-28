@@ -34,6 +34,16 @@ DynamicLibrary _open() {
           : '..\\core\\target\\release\\am_core.dll',
     );
   }
+  if (Platform.isLinux) {
+    // In the bundle's lib folder (tools/build_linux.sh), else the cargo build for host test runs.
+    final bundled =
+        '${File(Platform.resolvedExecutable).parent.path}/lib/libam_core.so';
+    return DynamicLibrary.open(
+      File(bundled).existsSync()
+          ? bundled
+          : '../core/target/release/libam_core.so',
+    );
+  }
   throw UnsupportedError(
     'am_core is not built for ${Platform.operatingSystem}',
   );
