@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -444,6 +445,25 @@ impl Encoder {
             log_file,
             audio_bitrate: s.audio_bitrate,
         })
+    }
+
+    fn create_temp_dir() -> Result<PathBuf, String> {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+        let base = std::env::temp_dir();
+
+        for _ in 0..100 {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!("motive-export-{}-{id}", std::process::id()));
+
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("could not create temporary export directory: {e}")),
+            }
+        }
+
+        Err("could not allocate a unique temporary export directory".into())
     }
 
     fn failed(&self) -> String {
