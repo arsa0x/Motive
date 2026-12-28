@@ -366,13 +366,10 @@ pub const SOUND_FIRST: bool = false;
 
 impl Drop for Encoder {
     fn drop(&mut self) {
-        // Still running only when the export was cancelled or failed.
         self.frames = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
-        for f in [&self.video_file, &self.sound_file, &self.log_file] {
-            let _ = std::fs::remove_file(f);
-        }
+        let _ = std::fs::remove_dir_all(&self.temp_dir);
     }
 }
 
@@ -384,9 +381,22 @@ impl Encoder {
         let sound_file = temp_dir.join("audio.pcm");
         let log_file = temp_dir.join("ffmpeg.log");
 
-        let create = |f: &Path| File::create(f).map_err(|e| format!("{}: {e}", f.display()));
-        let sound = BufWriter::new(create(&sound_file)?);
-        let log = create(&log_file)?;
+        let sound = match File::create(&sound_file) {
+            Ok(file) => BufWriter::new(file),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&temp_dir);
+                return Err(format!("{}: {e}", sound_file.display()));
+            }
+        };
+
+        let log = match File::create(&log_file) {
+            Ok(file) => file,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&temp_dir);
+                return Err(format!("{}: {e}", log_file.display()));
+            }
+        };
+
         let mut c = ffmpeg();
 
         c.args(["-y", "-f", "rawvideo", "-pix_fmt", "nv12"]);
@@ -430,8 +440,7 @@ impl Encoder {
         let mut child = match spawned {
             Ok(child) => child,
             Err(e) => {
-                let _ = std::fs::remove_file(&sound_file);
-                let _ = std::fs::remove_file(&log_file);
+                let _ = std::fs::remove_dir_all(&temp_dir);
                 return Err(format!("could not start ffmpeg: {e}"));
             }
         };
