@@ -288,10 +288,13 @@ fn wav_samples(b: &[u8]) -> Option<(u32, usize, Vec<i16>)> {
             let rate = u32_at(data_start + 4)?;
             let bits = u16_at(data_start + 14)?;
 
+            // FFmpeg uses WAVE_FORMAT_EXTENSIBLE (0xFFFE) for more than two channels or
+            // rates above 48 kHz; the real format then starts the GUID at byte 24.
+            let pcm = encoding == 1
+                || (encoding == 0xFFFE && size >= 40 && u16_at(data_start + 24)? == 1);
+
             // PCM integer, 16-bit samples only.
-            if encoding != 1 || bits != 16 || channels == 0 || rate == 0 {
-                return None;
-            }
+            if !pcm || bits != 16 || channels == 0 || rate == 0 {
 
             format = Some((rate, channels));
         } else if name == b"data" {
