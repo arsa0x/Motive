@@ -37,6 +37,16 @@ DynamicLibrary _open() {
           : '..\\render\\target\\release\\am_render.dll',
     );
   }
+  if (Platform.isLinux) {
+    // In the bundle's lib folder (tools/build_linux.sh), else the cargo build for host test runs.
+    final bundled =
+        '${File(Platform.resolvedExecutable).parent.path}/lib/libam_render.so';
+    return DynamicLibrary.open(
+      File(bundled).existsSync()
+          ? bundled
+          : '../render/target/release/libam_render.so',
+    );
+  }
   throw UnsupportedError(
     'am_render is not built for ${Platform.operatingSystem}',
   );
