@@ -1,0 +1,521 @@
+//! Linux's decoders and encoders, through the `ffmpeg` and `ffprobe` programs: no crate or
+//! FFmpeg headers are needed to build. A copy beside the app is preferred over the one on PATH.
+
+use crate::audio::{Pcm, RATE};
+use crate::export::Settings;
+use crate::video::{Planes, Yuv};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
+
+fn tool(name: &str) -> PathBuf {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.join(name)));
+    beside
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| name.into())
+}
+
+/// `file` as an input argument: never read as an option or a protocol.
+fn input(file: &Path) -> std::ffi::OsString {
+    let mut s = std::ffi::OsString::from("file:");
+    s.push(file);
+    s
+}
+
+fn ffmpeg() -> Command {
+    let mut c = Command::new(tool("ffmpeg"));
+    c.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    c
+}
+
+fn ffprobe(file: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let out = Command::new(tool("ffprobe"))
+        .args(["-v", "error"])
+        .args(args)
+        .arg(input(file))
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+fn info(file: &Path) -> Option<Value> {
+    serde_json::from_slice(&ffprobe(
+        file,
+        &["-show_streams", "-show_format", "-of", "json"],
+    )?)
+    .ok()
+}
+
+/// The first stream of `kind`; a sound file's cover picture is not a video.
+fn stream<'a>(info: &'a Value, kind: &str) -> Option<&'a Value> {
+    info["streams"]
+        .as_array()?
+        .iter()
+        .find(|s| s["codec_type"] == kind && s["disposition"]["attached_pic"] != 1)
+}
+
+/// ffprobe writes times as strings of seconds.
+fn seconds(v: &Value) -> Option<f64> {
+    v.as_str()?.parse().ok()
+}
+
+/// Clockwise degrees to turn the video for display. ffprobe's side data is anticlockwise.
+fn rotation(video: &Value) -> i32 {
+    let side = video["side_data_list"]
+        .as_array()
+        .and_then(|l| l.iter().find_map(|d| d["rotation"].as_f64()));
+    let degrees = match side {
+        Some(r) => -r,
+        None => video["tags"]["rotate"]
+            .as_str()
+            .and_then(|r| r.parse().ok())
+            .unwrap_or(0.0),
+    };
+    (degrees.round() as i32).rem_euclid(360)
+}
+
+type Key = (PathBuf, u64, Option<SystemTime>);
+
+/// Every frame's presentation time in µs from the file's start, sorted. Cached, since every seek
+/// needs them again.
+fn times(file: &Path) -> Option<Arc<Vec<i64>>> {
+    static CACHE: Mutex<Option<HashMap<Key, Arc<Vec<i64>>>>> = Mutex::new(None);
+    let meta = std::fs::metadata(file).ok()?;
+    let key = (file.to_owned(), meta.len(), meta.modified().ok());
+    if let Some(t) = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_default()
+        .get(&key)
+    {
+        return Some(t.clone());
+    }
+    let start = seconds(&info(file)?["format"]["start_time"]).unwrap_or(0.0);
+    let packets = ffprobe(
+        file,
+        &[
+            "-select_streams",
+            "V:0",
+            "-show_entries",
+            "packet=pts_time,flags",
+            "-of",
+            "csv=p=0",
+        ],
+    )?;
+    let mut all: Vec<i64> = String::from_utf8_lossy(&packets)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split(',');
+            let pts: f64 = parts.next()?.parse().ok()?;
+            // D: decoded but never shown (cut away by an edit list).
+            (!parts.next().unwrap_or("").contains('D'))
+                .then(|| ((pts - start) * 1e6).round() as i64)
+        })
+        .collect();
+    all.sort_unstable();
+    let all = Arc::new(all);
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_default()
+        .insert(key, all.clone());
+    Some(all)
+}
+
+pub fn frame_times(file: &Path) -> Option<Vec<i64>> {
+    times(file).map(|t| t.to_vec())
+}
+
+pub fn probe(file: &Path) -> Option<(usize, usize, Option<i64>)> {
+    let info = info(file)?;
+    let size = match stream(&info, "video") {
+        Some(v) => {
+            let (w, h) = (
+                v["width"].as_u64()? as usize,
+                v["height"].as_u64()? as usize,
+            );
+            if rotation(v) % 180 == 90 {
+                (h, w)
+            } else {
+                (w, h)
+            }
+        }
+        None => stream(&info, "audio").map(|_| (0, 0))?,
+    };
+    let ms = seconds(&info["format"]["duration"]).map(|s| (s * 1000.0).round() as i64);
+    Some((size.0, size.1, ms))
+}
+
+/// An ffmpeg that decodes the first video track from one frame on, into a pipe.
+pub struct Stream {
+    child: Child,
+    out: ChildStdout,
+    times: Arc<Vec<i64>>,
+    /// The index in `times` of the next frame the pipe gives.
+    next: usize,
+    width: usize,
+    height: usize,
+    rotation: i32,
+    bt709: bool,
+    full_range: bool,
+    frame: Vec<u8>,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Stream {
+    pub fn open(file: &Path, from: i64) -> Option<Stream> {
+        let times = times(file)?;
+        let info = info(file)?;
+        let v = stream(&info, "video")?;
+        let (width, height) = (
+            v["width"].as_u64()? as usize,
+            v["height"].as_u64()? as usize,
+        );
+        let jpeg_range = v["pix_fmt"].as_str().is_some_and(|f| f.starts_with("yuvj"));
+        let next = times
+            .partition_point(|&t| t < from)
+            .min(times.len().checked_sub(1)?);
+        let mut c = ffmpeg();
+        c.arg("-noautorotate");
+        if next > 0 {
+            // Halfway from the frame before, so rounding cannot drop or add a frame.
+            let at = (times[next - 1] + times[next]) as f64 / 2e6;
+            c.args(["-ss", &format!("{at:.6}")]);
+        }
+        c.arg("-i").arg(input(file));
+        c.args(["-map", "0:V:0", "-an", "-sn", "-fps_mode", "passthrough"]);
+        c.args(["-vf", &format!("scale={width}:{height}")]);
+        c.args([
+            "-pix_fmt",
+            if jpeg_range { "yuvj420p" } else { "yuv420p" },
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]);
+        let mut child = c
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let out = child.stdout.take()?;
+        let size = width * height + 2 * width.div_ceil(2) * height.div_ceil(2);
+        Some(Stream {
+            child,
+            out,
+            times,
+            next,
+            width,
+            height,
+            rotation: rotation(v),
+            // shortcut: untagged video is taken as BT.601, as on Windows.
+            bt709: v["color_space"] == "bt709",
+            full_range: jpeg_range || v["color_range"] == "pc",
+            frame: vec![0; size],
+        })
+    }
+
+    /// Decodes on to the frame shown at `pts` µs; the last one when the file ends before it.
+    pub fn until(&mut self, pts: i64) -> Option<Planes> {
+        let mut got = false;
+        let mut buffer = vec![0; self.frame.len()];
+        while self.next < self.times.len() {
+            if self.out.read_exact(&mut buffer).is_err() {
+                break;
+            }
+            std::mem::swap(&mut self.frame, &mut buffer);
+            got = true;
+            self.next += 1;
+            if self.times[self.next - 1] >= pts {
+                break;
+            }
+        }
+        if !got {
+            return None;
+        }
+        let (w, h) = (self.width, self.height);
+        let cw = w.div_ceil(2);
+        let (y, chroma) = self.frame.split_at(w * h);
+        let (u, v) = chroma.split_at(cw * h.div_ceil(2));
+        let p = Yuv {
+            width: w,
+            height: h,
+            y,
+            y_stride: w,
+            u,
+            v,
+            chroma_stride: cw,
+            chroma_step: 1,
+            bt709: self.bt709,
+            full_range: self.full_range,
+        };
+        Some(p.planes(self.rotation))
+    }
+}
+
+/// The rate, channel count and samples of a 16-bit WAV stream. Its chunk sizes are not filled
+/// in when written to a pipe, so `data` runs to the end.
+fn wav_samples(b: &[u8]) -> Option<(u32, usize, Vec<i16>)> {
+    let int = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
+    let (mut at, mut format) = (12, None);
+    loop {
+        let name = b.get(at..at + 4)?;
+        let size = int(at + 4)? as usize;
+        if name == b"data" {
+            let (rate, channels) = format?;
+            let samples = b[at + 8..]
+                .chunks_exact(2)
+                .map(|s| i16::from_le_bytes([s[0], s[1]]))
+                .collect();
+            return Some((rate, channels, samples));
+        }
+        if name == b"fmt " {
+            format = Some((
+                int(at + 12)?,
+                u16::from_le_bytes(b.get(at + 10..at + 12)?.try_into().ok()?) as usize,
+            ));
+        }
+        at = at.checked_add(8 + size + size % 2)?;
+    }
+}
+
+pub fn pcm(file: &Path) -> Option<Pcm> {
+    let out = ffmpeg()
+        .arg("-i")
+        .arg(input(file))
+        .args([
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "wav",
+            "pipe:1",
+        ])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let (rate, channels, samples) = wav_samples(&out.stdout)?;
+    (!samples.is_empty()).then(|| Pcm::whole(rate, channels, samples))
+}
+
+/// The video encoder to use. Some distributions ship FFmpeg without x264.
+fn video_codec(hevc: bool) -> Result<&'static str, String> {
+    static LIST: OnceLock<String> = OnceLock::new();
+    let list = LIST.get_or_init(|| {
+        let out = Command::new(tool("ffmpeg"))
+            .args(["-hide_banner", "-encoders"])
+            .output();
+        out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    });
+    if list.is_empty() {
+        return Err("ffmpeg was not found: install the ffmpeg package".into());
+    }
+    let wanted: &[&str] = if hevc {
+        &["libx265"]
+    } else {
+        &["libx264", "libopenh264"]
+    };
+    wanted
+        .iter()
+        .copied()
+        .find(|c| list.split_whitespace().any(|w| w == *c))
+        .ok_or_else(|| {
+            format!(
+                "this FFmpeg has no {} encoder ({})",
+                if hevc { "H.265" } else { "H.264" },
+                wanted.join(" or ")
+            )
+        })
+}
+
+/// `path` with `end` added to its name.
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(end);
+    s.into()
+}
+
+/// Video is encoded as it comes and the sound kept in a file; `finish` puts the two together.
+/// Feeding both to one ffmpeg through two pipes can deadlock.
+pub struct Encoder {
+    child: Child,
+    frames: Option<ChildStdin>,
+    sound: BufWriter<File>,
+    has_sound: bool,
+    path: PathBuf,
+    video_file: PathBuf,
+    sound_file: PathBuf,
+    log_file: PathBuf,
+    audio_bitrate: i32,
+}
+
+pub const SOUND_FIRST: bool = false;
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        // Still running only when the export was cancelled or failed.
+        self.frames = None;
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        for f in [&self.video_file, &self.sound_file, &self.log_file] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
+impl Encoder {
+    pub fn new(path: &Path, s: &Settings) -> Result<Encoder, String> {
+        let codec = video_codec(s.hevc)?;
+        let (video_file, sound_file, log_file) = (
+            beside(path, ".video.mp4"),
+            beside(path, ".pcm"),
+            beside(path, ".log"),
+        );
+        let create = |f: &Path| File::create(f).map_err(|e| format!("{}: {e}", f.display()));
+        let sound = BufWriter::new(create(&sound_file)?);
+        let log = create(&log_file)?;
+        let mut c = ffmpeg();
+        c.args(["-y", "-f", "rawvideo", "-pix_fmt", "nv12"]);
+        c.args([
+            "-video_size",
+            &format!("{}x{}", s.width, s.height),
+            "-framerate",
+            &format!("{}/100", s.fphs),
+        ]);
+        c.args(["-i", "pipe:0", "-c:v", codec, "-pix_fmt", "yuv420p"]);
+        c.args([
+            "-b:v",
+            &s.video_bitrate.to_string(),
+            "-g",
+            &(s.fphs / 50).max(1).to_string(),
+        ]);
+        if codec == "libx264" {
+            c.args(["-profile:v", "high"]);
+        }
+        if s.hevc {
+            // hvc1 is the tag Apple's players accept.
+            c.args(["-tag:v", "hvc1", "-x265-params", "log-level=error"]);
+        }
+        // BT.709 limited range, as the frames are.
+        c.args([
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+        ]);
+        c.arg(input(&video_file));
+        let spawned = c
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(e) => {
+                let _ = std::fs::remove_file(&sound_file);
+                let _ = std::fs::remove_file(&log_file);
+                return Err(format!("could not start ffmpeg: {e}"));
+            }
+        };
+        let frames = child.stdin.take();
+        Ok(Encoder {
+            child,
+            frames,
+            sound,
+            has_sound: false,
+            path: path.to_owned(),
+            video_file,
+            sound_file,
+            log_file,
+            audio_bitrate: s.audio_bitrate,
+        })
+    }
+
+    fn failed(&self) -> String {
+        let log = std::fs::read_to_string(&self.log_file).unwrap_or_default();
+        format!(
+            "the encoder stopped: {}",
+            log.lines().last().unwrap_or("ffmpeg gave no reason")
+        )
+    }
+
+    pub fn video(&mut self, nv12: &[u8]) -> Result<(), String> {
+        let written = self
+            .frames
+            .as_mut()
+            .ok_or("the encoder is closed")?
+            .write_all(nv12);
+        written.map_err(|_| {
+            let _ = self.child.wait();
+            self.failed()
+        })
+    }
+
+    pub fn audio(&mut self, samples: &[i16]) -> Result<(), String> {
+        self.has_sound |= !samples.is_empty();
+        self.sound
+            .write_all(bytemuck::cast_slice(samples))
+            .map_err(|e| format!("could not keep the sound: {e}"))
+    }
+
+    pub fn finish(mut self) -> Result<(), String> {
+        // Closing the pipe ends the video.
+        self.frames = None;
+        if !self.child.wait().map_err(|e| e.to_string())?.success() {
+            return Err(self.failed());
+        }
+        self.sound
+            .flush()
+            .map_err(|e| format!("could not keep the sound: {e}"))?;
+        let mut c = ffmpeg();
+        c.args(["-y", "-i"]).arg(input(&self.video_file));
+        if self.has_sound {
+            c.args(["-f", "s16le", "-ar", &RATE.to_string(), "-ac", "2", "-i"])
+                .arg(input(&self.sound_file));
+            c.args([
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-c:a",
+                "aac",
+                "-b:a",
+                &self.audio_bitrate.to_string(),
+            ]);
+        }
+        c.args(["-c:v", "copy", "-movflags", "+faststart", "-f", "mp4"])
+            .arg(input(&self.path));
+        let out = c.output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "could not finish the video: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
+}
