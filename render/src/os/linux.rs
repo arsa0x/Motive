@@ -13,15 +13,6 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
-fn tool(name: &str) -> PathBuf {
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|e| Some(e.parent()?.join(name)));
-    beside
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| name.into())
-}
-
 /// `file` as an input argument: never read as an option or a protocol.
 fn input(file: &Path) -> std::ffi::OsString {
     let mut s = std::ffi::OsString::from("file:");
