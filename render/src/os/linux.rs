@@ -340,13 +340,6 @@ fn video_codec(hevc: bool) -> Result<&'static str, String> {
         })
 }
 
-/// `path` with `end` added to its name.
-fn beside(path: &Path, end: &str) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(end);
-    s.into()
-}
-
 /// Video is encoded as it comes and the sound kept in a file; `finish` puts the two together.
 /// Feeding both to one ffmpeg through two pipes can deadlock.
 pub struct Encoder {
