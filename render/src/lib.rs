@@ -19,6 +19,9 @@ mod os;
 #[cfg(windows)]
 #[path = "os/windows.rs"]
 mod os;
+#[cfg(target_os = "linux")]
+#[path = "os/linux.rs"]
+mod os;
 pub mod package;
 pub mod repeat;
 pub mod scripts;
