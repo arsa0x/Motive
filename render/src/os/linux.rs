@@ -355,6 +355,7 @@ pub struct Encoder {
     sound: BufWriter<File>,
     has_sound: bool,
     path: PathBuf,
+    temp_dir: PathBuf,
     video_file: PathBuf,
     sound_file: PathBuf,
     log_file: PathBuf,
@@ -378,15 +379,16 @@ impl Drop for Encoder {
 impl Encoder {
     pub fn new(path: &Path, s: &Settings) -> Result<Encoder, String> {
         let codec = video_codec(s.hevc)?;
-        let (video_file, sound_file, log_file) = (
-            beside(path, ".video.mp4"),
-            beside(path, ".pcm"),
-            beside(path, ".log"),
-        );
+        let temp_dir = Self::create_temp_dir()?;
+        let video_file = temp_dir.join("video.mp4");
+        let sound_file = temp_dir.join("audio.pcm");
+        let log_file = temp_dir.join("ffmpeg.log");
+
         let create = |f: &Path| File::create(f).map_err(|e| format!("{}: {e}", f.display()));
         let sound = BufWriter::new(create(&sound_file)?);
         let log = create(&log_file)?;
         let mut c = ffmpeg();
+
         c.args(["-y", "-f", "rawvideo", "-pix_fmt", "nv12"]);
         c.args([
             "-video_size",
@@ -440,6 +442,7 @@ impl Encoder {
             sound,
             has_sound: false,
             path: path.to_owned(),
+            temp_dir,
             video_file,
             sound_file,
             log_file,
