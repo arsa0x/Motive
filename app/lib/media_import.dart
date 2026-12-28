@@ -54,7 +54,7 @@ Future<({int width, int height, int? ms})> probeMedia(
     buffer.dispose();
     return size;
   }
-  if (Platform.isWindows) return probeMediaFile(path);
+  if (Platform.isWindows || Platform.isLinux) return probeMediaFile(path);
   final p = VideoPlayerController.file(File(path));
   try {
     await p.initialize();

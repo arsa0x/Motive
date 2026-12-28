@@ -120,7 +120,7 @@ class _ExportResultPageState extends State<ExportResultPage> {
   void initState() {
     super.initState();
     if (widget.video) {
-      final p = Platform.isWindows
+      final p = Platform.isWindows || Platform.isLinux
           ? RenderedVideoController(widget.file)
           : VideoPlayerController.file(widget.file);
       _player = p;

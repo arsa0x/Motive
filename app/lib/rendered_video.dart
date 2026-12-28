@@ -1,4 +1,4 @@
-// Plays a video file through Motive's own renderer, for Windows, where video_player has none.
+// Plays a video file through Motive's own renderer, for Windows and Linux, where video_player has none.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
