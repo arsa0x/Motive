@@ -3,8 +3,8 @@
 # bundle's lib folder, where lib/core/am_core.dart and am_render.dart look first.
 # Needs Rust, Flutter, clang, cmake, ninja, pkg-config, the GTK 3 and ALSA headers
 # (Debian/Ubuntu: clang cmake ninja-build pkg-config libgtk-3-dev libasound2-dev).
-# Running the app needs ffmpeg and a Vulkan or OpenGL driver.
-# Args go to `flutter build linux` (default --release). App assets come from build_android_core.sh.
+# Running the app needs FFmpeg 5.1 or newer and a Vulkan or OpenGL driver.
+# Args go to `flutter build linux` (default --release). App assets come from fetch_assets.sh.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 
