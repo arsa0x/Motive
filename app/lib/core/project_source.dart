@@ -153,7 +153,7 @@ class FilePickerSource implements ProjectSource {
       }
       // To a file, not memory: a package can be large.
       final tmp = File(
-        '${(await getTemporaryDirectory()).path}/link-${DateTime.now().microsecondsSinceEpoch}',
+        '${(await getApplicationCacheDirectory()).path}/link-${DateTime.now().microsecondsSinceEpoch}',
       );
       try {
         final sink = tmp.openWrite();
@@ -218,7 +218,9 @@ class FilePickerSource implements ProjectSource {
     String name,
     Stream<List<int>> data,
   ) async {
-    final root = Directory('${(await getTemporaryDirectory()).path}/packages');
+    final root = Directory(
+      '${(await getApplicationCacheDirectory()).path}/packages',
+    );
     if (root.existsSync()) await root.delete(recursive: true);
     final dir = Directory(
       '${root.path}/${DateTime.now().millisecondsSinceEpoch}',

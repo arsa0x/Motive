@@ -1,7 +1,24 @@
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:motive/core/project_store.dart';
 import 'package:motive/motive_settings.dart';
+// ignore: depend_on_referenced_packages, path_provider's own way to set folders in a test.
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+/// Folders under [root]; `temp` is shared with other apps, as on Windows and Linux.
+class _Folders extends PathProviderPlatform {
+  _Folders(this.root);
+  final String root;
+
+  @override
+  Future<String?> getTemporaryPath() async => '$root/temp';
+  @override
+  Future<String?> getApplicationCachePath() async => '$root/cache';
+  @override
+  Future<String?> getApplicationSupportPath() async => '$root/support';
+}
 
 void main() {
   test('appVersion follows pubspec.yaml', () {
@@ -45,5 +62,38 @@ void main() {
     expect(tr('Storage'), 'Penyimpanan');
     expect(tr('Not translated'), 'Not translated');
     setIndonesianForTest(false);
+  });
+
+  testWidgets('Clean Up empties the cache and leaves the shared temp folder', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('clean_up');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final before = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _Folders(root.path);
+    addTearDown(() => PathProviderPlatform.instance = before);
+    final other = File('${root.path}/temp/other-app.txt')
+      ..createSync(recursive: true);
+    final own = File('${root.path}/cache/export/video.mp4')
+      ..createSync(recursive: true);
+    final docs = Directory('${root.path}/docs')..createSync();
+    await tester.pumpWidget(
+      MaterialApp(home: StoragePage(store: DiskProjectStore(docs))),
+    );
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 100 && !done(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      expect(done(), isTrue);
+    }
+
+    await until(() => find.text('Cache').evaluate().isNotEmpty);
+    await tester.tap(find.text('Clean Up'));
+    await until(() => find.textContaining('✓').evaluate().isNotEmpty);
+    expect(other.existsSync(), isTrue);
+    expect(own.existsSync(), isFalse);
   });
 }

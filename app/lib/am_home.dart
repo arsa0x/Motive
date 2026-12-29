@@ -954,7 +954,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
     }
     setState(() => _toolBusy = tool);
     final dir = Directory(
-      '${(await getTemporaryDirectory()).path}/tool-${DateTime.now().millisecondsSinceEpoch}',
+      '${(await getApplicationCacheDirectory()).path}/tool-${DateTime.now().millisecondsSinceEpoch}',
     )..createSync(recursive: true);
     try {
       final videos = <ToolVideo>[];

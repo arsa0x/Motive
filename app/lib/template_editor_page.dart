@@ -550,7 +550,9 @@ class _TemplateEditorPageState extends State<TemplateEditorPage>
   ) async {
     final dir =
         widget.holdDir ??
-        Directory('${(await getTemporaryDirectory()).path}/template-media');
+        Directory(
+          '${(await getApplicationCacheDirectory()).path}/template-media',
+        );
     await dir.create(recursive: true);
     final dot = fileName.lastIndexOf('.');
     final stem = fileName.substring(0, dot).replaceAll(RegExp(r'[/\\:]'), '_');

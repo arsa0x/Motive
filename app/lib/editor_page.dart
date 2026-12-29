@@ -3065,7 +3065,7 @@ class _EditorPageState extends State<EditorPage>
   /// out.
   Future<Directory> _exportDir(String name) async {
     final dir = Directory(
-      '${(await getTemporaryDirectory()).path}/export/$name',
+      '${(await getApplicationCacheDirectory()).path}/export/$name',
     );
     if (dir.existsSync()) await dir.delete(recursive: true);
     await dir.create(recursive: true);
@@ -3083,7 +3083,9 @@ class _EditorPageState extends State<EditorPage>
   // shortcut: AM keeps a folder 5 days plus one per share (up to 14) and drops it once the
   // project is deleted; this keeps each for 6 days after its last use.
   Future<File?> _cachedExport(String key, String dirName, String ext) async {
-    final root = Directory('${(await getTemporaryDirectory()).path}/export');
+    final root = Directory(
+      '${(await getApplicationCacheDirectory()).path}/export',
+    );
     final now = DateTime.now();
     if (root.existsSync()) {
       for (final e in root.listSync()) {

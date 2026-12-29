@@ -408,7 +408,7 @@ class _StoragePageState extends State<StoragePage> {
           tr('Imported fonts'),
           await folderBytes(await fontsFolder(imported: true)),
         ),
-        (tr('Cache'), await folderBytes(await getTemporaryDirectory())),
+        (tr('Cache'), await folderBytes(await getApplicationCacheDirectory())),
       ];
       if (mounted) setState(() => _sizes = sizes);
     } catch (e) {
@@ -425,7 +425,7 @@ class _StoragePageState extends State<StoragePage> {
     try {
       await dedupeMedia(widget.store.root.path, widget.store.pool);
       await FilePicker.clearTemporaryFiles();
-      final cache = await getTemporaryDirectory();
+      final cache = await getApplicationCacheDirectory();
       if (cache.existsSync()) {
         for (final e in cache.listSync()) {
           await e.delete(recursive: true);
@@ -483,7 +483,7 @@ Future<String?> backUpProjects(DiskProjectStore store) async {
   String two(int n) => n.toString().padLeft(2, '0');
   final name =
       'Motive-backup-${d.year}${two(d.month)}${two(d.day)}-${two(d.hour)}${two(d.minute)}.zip';
-  final tmp = File('${(await getTemporaryDirectory()).path}/$name');
+  final tmp = File('${(await getApplicationCacheDirectory()).path}/$name');
   await tmp.parent.create(recursive: true);
   try {
     await backupZip(store.root.path, tmp.path, write: true);
@@ -511,7 +511,7 @@ Future<String?> backUpProjects(DiskProjectStore store) async {
 /// count added.
 Future<int> restoreProjects(ProjectStore store, String zip) async {
   final dest = Directory(
-    '${(await getTemporaryDirectory()).path}/restore-${DateTime.now().microsecondsSinceEpoch}',
+    '${(await getApplicationCacheDirectory()).path}/restore-${DateTime.now().microsecondsSinceEpoch}',
   );
   try {
     await backupZip(zip, dest.path, write: false);

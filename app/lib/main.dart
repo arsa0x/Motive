@@ -50,9 +50,7 @@ void main() {
 /// there, media picked in a template editor that was left, downloads and unpacked packages.
 /// Exports stay; they keep their own six days (EditorPage._cachedExport).
 Future<void> clearStaleCache() async {
-  final cache = await getTemporaryDirectory();
-  // A Mac's Caches/<bundle id> does not exist until something makes it; downloads go there.
-  await cache.create(recursive: true);
+  final cache = await getApplicationCacheDirectory();
   await FilePicker.clearTemporaryFiles();
   for (final e in cache.listSync()) {
     final name = e.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
