@@ -39,12 +39,53 @@ fn ffprobe(file: &Path, args: &[&str]) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
-fn info(file: &Path) -> Option<Value> {
-    serde_json::from_slice(&ffprobe(
-        file,
-        &["-show_streams", "-show_format", "-of", "json"],
-    )?)
-    .ok()
+type Key = (PathBuf, u64, Option<SystemTime>);
+type Cache<T> = Mutex<Option<HashMap<Key, Arc<T>>>>;
+
+/// What `read` found for `file`, kept until the file changes: every seek needs it again.
+fn cached<T>(cache: &Cache<T>, file: &Path, read: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
+    let meta = std::fs::metadata(file).ok()?;
+    let key = (file.to_owned(), meta.len(), meta.modified().ok());
+    if let Some(found) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_default()
+        .get(&key)
+    {
+        return Some(found.clone());
+    }
+    let found = Arc::new(read()?);
+    cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_default()
+        .insert(key, found.clone());
+    Some(found)
+}
+
+fn info(file: &Path) -> Option<Arc<Value>> {
+    static CACHE: Cache<Value> = Mutex::new(None);
+    cached(&CACHE, file, || {
+        serde_json::from_slice(&ffprobe(
+            file,
+            &["-show_streams", "-show_format", "-of", "json"],
+        )?)
+        .ok()
+    })
+}
+
+/// What to tell the user when FFmpeg's programs cannot be run.
+pub fn missing_tools() -> Option<&'static str> {
+    let runs = |name| {
+        Command::new(name)
+            .arg("-version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    (!runs("ffmpeg") || !runs("ffprobe"))
+        .then_some("FFmpeg was not found: install the ffmpeg package")
 }
 
 /// The first stream of `kind`; a sound file's cover picture is not a video.
@@ -75,52 +116,35 @@ fn rotation(video: &Value) -> i32 {
     (degrees.round() as i32).rem_euclid(360)
 }
 
-type Key = (PathBuf, u64, Option<SystemTime>);
-
-/// Every frame's presentation time in µs from the file's start, sorted. Cached, since every seek
-/// needs them again.
+/// Every frame's presentation time in µs from the file's start, sorted.
 fn times(file: &Path) -> Option<Arc<Vec<i64>>> {
-    static CACHE: Mutex<Option<HashMap<Key, Arc<Vec<i64>>>>> = Mutex::new(None);
-    let meta = std::fs::metadata(file).ok()?;
-    let key = (file.to_owned(), meta.len(), meta.modified().ok());
-    if let Some(t) = CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_default()
-        .get(&key)
-    {
-        return Some(t.clone());
-    }
-    let start = seconds(&info(file)?["format"]["start_time"]).unwrap_or(0.0);
-    let packets = ffprobe(
-        file,
-        &[
-            "-select_streams",
-            "V:0",
-            "-show_entries",
-            "packet=pts_time,flags",
-            "-of",
-            "csv=p=0",
-        ],
-    )?;
-    let mut all: Vec<i64> = String::from_utf8_lossy(&packets)
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.split(',');
-            let pts: f64 = parts.next()?.parse().ok()?;
-            // D: decoded but never shown (cut away by an edit list).
-            (!parts.next().unwrap_or("").contains('D'))
-                .then(|| ((pts - start) * 1e6).round() as i64)
-        })
-        .collect();
-    all.sort_unstable();
-    let all = Arc::new(all);
-    CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_default()
-        .insert(key, all.clone());
-    Some(all)
+    static CACHE: Cache<Vec<i64>> = Mutex::new(None);
+    cached(&CACHE, file, || {
+        let start = seconds(&info(file)?["format"]["start_time"]).unwrap_or(0.0);
+        let packets = ffprobe(
+            file,
+            &[
+                "-select_streams",
+                "V:0",
+                "-show_entries",
+                "packet=pts_time,flags",
+                "-of",
+                "csv=p=0",
+            ],
+        )?;
+        let mut all: Vec<i64> = String::from_utf8_lossy(&packets)
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split(',');
+                let pts: f64 = parts.next()?.parse().ok()?;
+                // D: decoded but never shown (cut away by an edit list).
+                (!parts.next().unwrap_or("").contains('D'))
+                    .then(|| ((pts - start) * 1e6).round() as i64)
+            })
+            .collect();
+        all.sort_unstable();
+        Some(all)
+    })
 }
 
 pub fn frame_times(file: &Path) -> Option<Vec<i64>> {
