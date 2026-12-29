@@ -57,7 +57,7 @@ Then build for one platform:
 | Mac | `sh tools/build_macos.sh` |
 | iOS | `sh tools/build_ios.sh` |
 | Windows | `tools\build_windows.ps1` |
-| Linux | `tools\build_linux.sh` |
+| Linux | `tools/build_linux.sh` |
 
 `CI=1` makes the Android script use the files you downloaded. Your APK gets a
 debug key, so it cannot update an installed release. Back up your projects
