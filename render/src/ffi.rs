@@ -319,7 +319,13 @@ pub unsafe extern "C" fn am_media_probe(file: *const c_char) -> *mut c_char {
     };
     to_c(match crate::video::probe(&file) {
         Some((w, h, ms)) => json!({ "ok": true, "width": w, "height": h, "ms": ms }),
-        None => error("the system could not read the file"),
+        None => {
+            #[cfg(target_os = "linux")]
+            if let Some(why) = crate::os::missing_tools() {
+                return to_c(error(why));
+            }
+            error("the system could not read the file")
+        }
     })
 }
 
